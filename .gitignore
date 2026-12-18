@@ -1,0 +1,28 @@
+# Persönliche Daten – nie committen
+input/
+backup/
+erledigt/
+imported/
+*.jpg
+*.jpeg
+*.png
+*.pdf
+*.heic
+*.xlsx
+*.lnk
+
+# Scan-Ergebnisse und Favoriten (entstehen beim Benutzen)
+onlinecheck/gf_scan_result*.json
+onlinecheck/gf_scan_lastgood.json
+onlinecheck/gf_favorites.json
+onlinecheck/probe/
+
+# Import-Dateien und Notizen
+*import*.json
+*-Summary.md
+GF-Angebote-Wochenscan.md
+
+# Python
+__pycache__/
+*.pyc
+.venv/
