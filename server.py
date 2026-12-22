@@ -240,6 +240,7 @@ SCRAPERS = {
 PORT = 8042
 DIR  = Path(__file__).parent
 FILE = DIR / 'glutenfreie-produkte.html'
+BACKUP = DIR / 'backup' / 'glutenfreie-produkte_vor-letztem-speichern.html'
 SCAN_SCRIPT = DIR / 'onlinecheck' / 'gf_scan.py'
 SCAN_RESULT = DIR / 'onlinecheck' / 'gf_scan_result.json'
 
@@ -278,9 +279,43 @@ def run_scan():
     finally:
         _SCAN_LOCK.release()
 
+# Nur der Tracker selbst darf zugreifen, keine fremden Webseiten im selben Browser
+OWN_HOSTS   = (f'localhost:{PORT}', f'127.0.0.1:{PORT}')
+OWN_ORIGINS = tuple('http://' + h for h in OWN_HOSTS)
+PAGE_PATHS  = ('/', '/index.html', '/glutenfreie-produkte.html')
+
+def is_app_html(body):
+    """True, wenn body die vollstaendige Tracker-Datei ist (Datenzeile und Dateiende vorhanden)."""
+    return (re.search(rb'^window\.__GF_DATA__ = .+// GF_DATA_PLACEHOLDER', body, re.M) is not None
+            and body.rstrip().endswith(b'</html>'))
+
 class Handler(http.server.BaseHTTPRequestHandler):
+    def reject(self, code, text):
+        body = json.dumps({'ok': False, 'error': text}, ensure_ascii=False).encode('utf-8')
+        self.send_response(code)
+        self.send_header('Content-Type', 'application/json; charset=utf-8')
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def is_own_request(self):
+        """Prueft Host (gegen DNS-Rebinding), Origin und Sec-Fetch-Site (gegen fremde Webseiten)."""
+        if self.headers.get('Host') not in OWN_HOSTS:
+            return False
+        origin = self.headers.get('Origin')
+        if origin is not None and origin not in OWN_ORIGINS:
+            return False
+        if self.command == 'POST':
+            return origin is not None
+        # Die Seite selbst darf auch ueber einen Link geoeffnet werden, die Schnittstellen nicht
+        return (self.path.split('?')[0] in PAGE_PATHS
+                or self.headers.get('Sec-Fetch-Site') not in ('cross-site', 'same-site'))
+
     def do_GET(self):
         import time
+        if not self.is_own_request():
+            self.reject(403, 'Anfrage kommt nicht vom GF-Tracker')
+            return
         path = self.path.split('?')[0]
         if path in ('/', '/index.html', '/glutenfreie-produkte.html'):
             # Redirect bare requests to versioned URL to bust browser cache
@@ -326,7 +361,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
             body = json.dumps(results, ensure_ascii=False).encode('utf-8')
             self.send_response(200)
             self.send_header('Content-Type', 'application/json; charset=utf-8')
-            self.send_header('Access-Control-Allow-Origin', '*')
             self.send_header('Content-Length', str(len(body)))
             self.end_headers()
             self.wfile.write(body)
@@ -350,7 +384,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_response(code)
             self.send_header('Content-Type', 'application/json; charset=utf-8')
             self.send_header('Cache-Control', 'no-store')
-            self.send_header('Access-Control-Allow-Origin', '*')
             self.send_header('Content-Length', str(len(body)))
             self.end_headers()
             self.wfile.write(body)
@@ -398,7 +431,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
             body = json.dumps(result).encode()
             self.send_response(200)
             self.send_header('Content-Type', 'application/json')
-            self.send_header('Access-Control-Allow-Origin', '*')
             self.send_header('Content-Length', str(len(body)))
             self.end_headers()
             self.wfile.write(body)
@@ -407,9 +439,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.end_headers()
 
     def do_POST(self):
+        if not self.is_own_request():
+            self.reject(403, 'Anfrage kommt nicht vom GF-Tracker')
+            return
         if self.path == '/save':
             n = int(self.headers.get('Content-Length', 0))
             body = self.rfile.read(n)
+            if len(body) != n or not is_app_html(body):
+                self.reject(400, 'Inhalt ist keine vollstaendige Tracker-Datei')
+                return
+            BACKUP.parent.mkdir(exist_ok=True)
+            BACKUP.write_bytes(FILE.read_bytes())
             FILE.write_bytes(body)
             print(f"Gespeichert ({len(body):,} Bytes)")
             update_favorites_file()
